@@ -27,7 +27,12 @@ FROM orders
 GROUP BY order_id
 HAVING COUNT(*) > 1;
 
-CREATE VIEW vw_orders_delivery AS
+-- Définition du retard : en jours calendaires.
+-- order_estimated_delivery_date est toujours enregistrée à 00:00:00. Comparer les
+-- horodatages compterait donc en retard un colis livré dans la journée promise.
+-- delay_days et is_late comparent les dates seules, avec la même règle :
+-- is_late = 1 si et seulement si delay_days >= 1.
+CREATE OR REPLACE VIEW vw_orders_delivery AS
 
 SELECT
     order_id,
@@ -50,11 +55,11 @@ SELECT
     EXTRACT(
         DAY FROM order_delivered_customer_date - order_purchase_timestamp
     ) AS delivery_days,
-    EXTRACT(
-        DAY FROM order_delivered_customer_date - order_estimated_delivery_date
-    ) AS delay_days,
+    (
+        order_delivered_customer_date::date - order_estimated_delivery_date::date
+    )::numeric AS delay_days,
     CASE
-        WHEN order_delivered_customer_date > order_estimated_delivery_date
+        WHEN order_delivered_customer_date::date > order_estimated_delivery_date::date
         THEN 1
         ELSE 0
     END AS is_late
@@ -238,6 +243,22 @@ ORDER BY
         WHEN delivery_status = '4-7 days late' THEN 3
         WHEN delivery_status = '8+ days late' THEN 4
     END;
+
+-- Retard vs satisfaction : note moyenne et part des notes de 1 ou 2
+SELECT
+    is_late,
+    COUNT(*) AS total_orders,
+    ROUND(AVG(avg_review_score), 2) AS avg_review_score,
+    ROUND(
+        100.0 * COUNT(*) FILTER (WHERE avg_review_score <= 2) / COUNT(*),
+        1
+    ) AS low_score_rate
+FROM vw_order_performance
+WHERE order_status = 'delivered'
+  AND delay_days IS NOT NULL
+  AND avg_review_score IS NOT NULL
+GROUP BY is_late
+ORDER BY is_late;
 
 SELECT *
 FROM products
